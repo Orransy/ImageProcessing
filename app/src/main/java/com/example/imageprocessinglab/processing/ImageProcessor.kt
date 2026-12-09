@@ -11,6 +11,7 @@ import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
 import androidx.annotation.RequiresApi
+import com.example.imageprocessinglab.NativeImageProcessor
 import com.example.imageprocessinglab.benchmark.BenchmarkConfig
 import com.example.imageprocessinglab.benchmark.DecodeStrategy
 import java.io.File
@@ -28,7 +29,8 @@ import kotlin.math.roundToInt
  *   3) encodeAndWrite   : nén JPEG/WebP + ghi file output (CPU + I/O)
  * Các mô hình Sequential / Thread pool / Coroutines gọi processOne() = chạy đủ 3 tầng.
  *
- * Engine hiện chỉ có Skia (BitmapFactory/ImageDecoder/Canvas của Android).
+ * Engine resize: Skia (Canvas của Android) hoặc native C++ / NEON qua [NativeImageProcessor].
+ * Với decode setTargetSize, ảnh đã được giải mã đúng kích thước nên không qua engine resize.
  * Lưu ý: BitmapFactory không xoay theo EXIF còn ImageDecoder thì có; PSNR/SSIM tự bỏ qua
  * ảnh mẫu có kích thước lệch nhau (ảnh chụp xoay).
  */
@@ -38,6 +40,12 @@ class ImageProcessor(
     private val bitmapPool: BitmapPool,
     private val bufferPool: BufferPool
 ) {
+
+    private val engineType: Int = when (config.engine) {
+        "C++" -> NativeImageProcessor.ENGINE_CPP_PLAIN
+        "NEON" -> NativeImageProcessor.ENGINE_NEON
+        else -> NativeImageProcessor.ENGINE_SKIA
+    }
 
     private val compressFormat: Bitmap.CompressFormat =
         if (config.format == "JPEG") Bitmap.CompressFormat.JPEG else webpFormat()
@@ -162,20 +170,39 @@ class ImageProcessor(
         }
     }
 
-    /** Vẽ [src] vào Bitmap đích (lấy từ BitmapPool) kích thước tw x th, rồi giải phóng [src]. */
+    /**
+     * Thu nhỏ [src] vào Bitmap đích (lấy từ BitmapPool) kích thước targetW x targetH
+     * bằng engine đã chọn (Skia / C++ / NEON), rồi giải phóng [src].
+     * Nếu [src] đã đúng kích thước thì trả về nguyên (không qua engine).
+     */
     private fun scaleInto(src: Bitmap, targetW: Int, targetH: Int): Bitmap {
         if (src.width == targetW && src.height == targetH) return src
 
         val dst = bitmapPool.obtain(targetW, targetH)
-        val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
-            xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC)
+
+        if (engineType == NativeImageProcessor.ENGINE_SKIA) {
+            val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+                xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC)
+            }
+            Canvas(dst).drawBitmap(
+                src,
+                Rect(0, 0, src.width, src.height),
+                Rect(0, 0, targetW, targetH),
+                paint
+            )
+        } else {
+            val code = try {
+                NativeImageProcessor.nativeResize(src, dst, engineType)
+            } catch (t: Throwable) {
+                bitmapPool.release(dst)
+                throw t
+            }
+            if (code != NATIVE_OK) {
+                bitmapPool.release(dst)
+                throw IOException("nativeResize thất bại (mã lỗi $code)")
+            }
         }
-        Canvas(dst).drawBitmap(
-            src,
-            Rect(0, 0, src.width, src.height),
-            Rect(0, 0, targetW, targetH),
-            paint
-        )
+
         src.recycle()
         return dst
     }
@@ -229,6 +256,7 @@ class ImageProcessor(
         val ref = ImageProcessor(
             store,
             config.copy(
+                engine = "Skia",
                 decode = DecodeStrategy.BASELINE,
                 bitmapPool = false,
                 bufferPool = false
@@ -241,6 +269,26 @@ class ImageProcessor(
             return ref.decodeAndResize(raw)
         } finally {
             ref.releaseBuffer(raw)
+        }
+    }
+
+    private companion object {
+        /** Mã trả về khi nativeResize thành công (giống ANDROID_BITMAP_RESULT_SUCCESS = 0). */
+        const val NATIVE_OK = 0
+    }
+}
+
+/**
+ * Kiểm tra thư viện native "image_optimizer" có nạp được không, TRƯỚC khi đụng tới
+ * [NativeImageProcessor] (vì object đó nạp thư viện ngay trong init, thiếu thư viện sẽ crash).
+ */
+object NativeEngine {
+    val available: Boolean by lazy {
+        try {
+            System.loadLibrary("image_optimizer")
+            true
+        } catch (e: UnsatisfiedLinkError) {
+            false
         }
     }
 }

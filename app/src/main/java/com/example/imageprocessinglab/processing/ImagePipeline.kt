@@ -46,7 +46,7 @@ class ImagePipeline(
         val encodeWorkers = rest - decodeWorkers
         val capacity = max(4, total * 2)
 
-        onLog("  Pipeline: read x1 -> decode x$decodeWorkers -> encode x$encodeWorkers ($total luồng, queue=$capacity)")
+        onLog("  Pipeline: đọc x1 -> giải mã x$decodeWorkers -> nén/ghi x$encodeWorkers ($total luồng, hàng đợi=$capacity)")
 
         val poison = PipelineJob(-1, 0L)
         val readToDecode = ArrayBlockingQueue<PipelineJob>(capacity)

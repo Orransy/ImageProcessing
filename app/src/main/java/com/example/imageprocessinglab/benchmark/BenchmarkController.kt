@@ -2,6 +2,7 @@ package com.example.imageprocessinglab.benchmark
 
 import android.content.Context
 import com.example.imageprocessinglab.processing.ImageStore
+import com.example.imageprocessinglab.processing.NativeEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -14,7 +15,7 @@ import java.util.Locale
  *  E2: có/không Bitmap pool + Buffer pool               (1 và N luồng)
  *  E3: Sequential (baseline) vs Thread pool vs Coroutines vs Pipeline  (cùng N luồng)
  *  E4: quét N = 1..8 với mô hình song song đang chọn
- *  E5: engine (hiện chỉ có Skia)
+ *  E5: Skia vs C++ vs NEON (1 luồng, cùng ảnh)
  *  E6: JPEG vs WebP vs AVIF
  *  E7: baseline vs cấu hình đang chọn
  */
@@ -50,10 +51,23 @@ class BenchmarkController(context: Context) {
     ): Outcome {
         cancelled = false
 
-        val variants = buildVariants(experiment, base)
+        var variants = buildVariants(experiment, base)
 
-        if (experiment == "E5" && base.engine != "Skia") {
-            listener.onLog("Engine ${base.engine}: chưa triển khai, chạy bằng Skia (BitmapFactory/Canvas).")
+        // ---- engine native (C++ / NEON): cần thư viện image_optimizer
+        if (variants.any { it.engine != "Skia" } && !NativeEngine.available) {
+            if (experiment == "E5") {
+                val skipped = variants.filter { it.engine != "Skia" }.joinToString { it.engine }
+                listener.onLog("Không nạp được thư viện native 'image_optimizer' -> bỏ qua: $skipped.")
+                variants = variants.filter { it.engine == "Skia" }
+            } else {
+                throw IllegalStateException(
+                    "Không nạp được thư viện native 'image_optimizer' nên không dùng được engine " +
+                            "${base.engine}. Hãy chọn engine Skia hoặc kiểm tra lại phần build native."
+                )
+            }
+        }
+        if (experiment == "E5" && base.decode == DecodeStrategy.TARGET_SIZE) {
+            listener.onLog("E5: dùng inSampleSize thay cho setTargetSize (setTargetSize tự resize nên không qua engine).")
         }
         if (experiment == "E4" && base.execution == ExecutionModel.PIPELINE) {
             listener.onLog("Lưu ý: Pipeline luôn dùng tối thiểu 3 luồng nên N=1,2 cho kết quả gần giống nhau.")
@@ -63,20 +77,16 @@ class BenchmarkController(context: Context) {
         val (sources, outputPath) = withContext(Dispatchers.IO) {
             store.loadSources(base.imageCount) to store.outputDir().absolutePath
         }
-        if (sources.synthetic) {
-            listener.onLog("Không có ảnh/quyền đọc -> dùng ${sources.uniqueCount} ảnh synthetic 2560x1920.")
+        val repeat = if (sources.uniqueCount < base.imageCount) {
+            " (lặp lại để đủ ${base.imageCount})"
         } else {
-            val repeat = if (sources.uniqueCount < base.imageCount) {
-                " (lặp lại để đủ ${base.imageCount})"
-            } else {
-                ""
-            }
-            listener.onLog("Đọc ${sources.uniqueCount} ảnh từ bộ nhớ máy$repeat.")
+            ""
         }
+        listener.onLog("Đọc ${sources.uniqueCount} ảnh từ bộ nhớ máy$repeat.")
         listener.onLog("Output: $outputPath")
 
-        // ---- warm-up (không tính vào kết quả): JIT, page cache, lần chạy đầu không bị thiệt
-        listener.onLog("Warm-up 8 ảnh (không tính vào kết quả)...")
+        // ---- chạy khởi động (không tính vào kết quả): JIT, page cache, để lần chạy đầu không bị thiệt
+        listener.onLog("Chạy khởi động 8 ảnh (không tính vào kết quả)...")
         runner.run(
             experiment = experiment,
             config = base.copy(
@@ -124,11 +134,11 @@ class BenchmarkController(context: Context) {
         val best = results.reduce { a, b -> if (b.throughput > a.throughput) b else a }
 
         if (results.size > 1) {
-            listener.onLog("=== TỔNG KẾT $experiment (speedup so với '${results.first().label}') ===")
+            listener.onLog("=== TỔNG KẾT $experiment (tăng tốc so với '${results.first().label}') ===")
             results.forEach { r ->
                 listener.onLog(
                     String.format(
-                        Locale.US, "%s -> %.1f img/s, x%.2f", r.label, r.throughput, r.speedup
+                        Locale.US, "%s -> %.1f ảnh/giây, tăng tốc x%.2f", r.label, r.throughput, r.speedup
                     )
                 )
             }
@@ -141,7 +151,7 @@ class BenchmarkController(context: Context) {
     private fun describe(r: BenchmarkResult): String =
         String.format(
             Locale.US,
-            "  %d ms | %.1f img/s | peak %.0f MB | GC %d | median %.1f ms | x%.2f | %d luồng%s",
+            "  %d ms | %.1f ảnh/giây | RAM đỉnh %.0f MB | GC %d | trung vị %.1f ms | tăng tốc x%.2f | %d luồng%s",
             r.totalTimeMs,
             r.throughput,
             r.peakMemoryMb,
@@ -168,7 +178,7 @@ class BenchmarkController(context: Context) {
 
             "E1" -> DecodeStrategy.values().map {
                 b.copy(
-                    label = "Decode: ${it.label}",
+                    label = "Giải mã: ${it.label}",
                     decode = it,
                     threads = 1,
                     execution = ExecutionModel.SEQUENTIAL
@@ -178,12 +188,12 @@ class BenchmarkController(context: Context) {
             "E2" -> {
                 val list = arrayListOf(
                     b.copy(
-                        label = "No pool · 1 luồng",
+                        label = "Không pool · 1 luồng",
                         bitmapPool = false, bufferPool = false,
                         threads = 1, execution = ExecutionModel.SEQUENTIAL
                     ),
                     b.copy(
-                        label = "Pools · 1 luồng",
+                        label = "Có pool · 1 luồng",
                         bitmapPool = true, bufferPool = true,
                         threads = 1, execution = ExecutionModel.SEQUENTIAL
                     )
@@ -191,14 +201,14 @@ class BenchmarkController(context: Context) {
                 if (n > 1) {
                     list.add(
                         b.copy(
-                            label = "No pool · $n luồng",
+                            label = "Không pool · $n luồng",
                             bitmapPool = false, bufferPool = false,
                             threads = n, execution = parallel
                         )
                     )
                     list.add(
                         b.copy(
-                            label = "Pools · $n luồng",
+                            label = "Có pool · $n luồng",
                             bitmapPool = true, bufferPool = true,
                             threads = n, execution = parallel
                         )
@@ -210,7 +220,7 @@ class BenchmarkController(context: Context) {
             "E3" -> {
                 val list = arrayListOf(
                     b.copy(
-                        label = "Sequential (baseline)",
+                        label = "Tuần tự (mốc so sánh)",
                         execution = ExecutionModel.SEQUENTIAL, threads = 1
                     )
                 )
@@ -228,15 +238,27 @@ class BenchmarkController(context: Context) {
                 b.copy(label = "${parallel.label} · N=$k", execution = parallel, threads = k)
             }
 
-            "E5" -> listOf(b.copy(label = "Engine: ${b.engine}"))
+            "E5" -> listOf("Skia", "C++", "NEON").map {
+                b.copy(
+                    label = "Engine: $it",
+                    engine = it,
+                    threads = 1,
+                    execution = ExecutionModel.SEQUENTIAL,
+                    decode = if (b.decode == DecodeStrategy.TARGET_SIZE) {
+                        DecodeStrategy.SAMPLE_SIZE
+                    } else {
+                        b.decode
+                    }
+                )
+            }
 
             "E6" -> listOf("JPEG", "WebP", "AVIF").map {
-                b.copy(label = "Format: $it", format = it)
+                b.copy(label = "Định dạng: $it", format = it)
             }
 
             "E7" -> listOf(
                 b.copy(
-                    label = "Baseline",
+                    label = "Mốc cơ bản",
                     execution = ExecutionModel.SEQUENTIAL, threads = 1,
                     decode = DecodeStrategy.BASELINE,
                     bitmapPool = false, bufferPool = false

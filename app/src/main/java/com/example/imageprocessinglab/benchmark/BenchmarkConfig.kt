@@ -1,10 +1,10 @@
 package com.example.imageprocessinglab.benchmark
 
 enum class ExecutionModel(val label: String) {
-    SEQUENTIAL("Sequential"),
+    SEQUENTIAL("Tuần tự"),
     THREAD_POOL("Thread Pool"),
     COROUTINES("Coroutines"),
-    PIPELINE("Multi-stage Pipeline");
+    PIPELINE("Pipeline nhiều giai đoạn");
 
     companion object {
         fun fromLabel(label: String): ExecutionModel =
@@ -13,7 +13,7 @@ enum class ExecutionModel(val label: String) {
 }
 
 enum class DecodeStrategy(val label: String) {
-    BASELINE("Baseline"),
+    BASELINE("Baseline (giải mã đầy đủ)"),
     SAMPLE_SIZE("inSampleSize"),
     TARGET_SIZE("setTargetSize");
 

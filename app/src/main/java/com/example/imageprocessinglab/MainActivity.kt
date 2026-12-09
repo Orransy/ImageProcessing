@@ -30,6 +30,7 @@ import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.coordinatorlayout.widget.CoordinatorLayout
 import androidx.core.view.GravityCompat
@@ -41,6 +42,8 @@ import com.example.imageprocessinglab.benchmark.BenchmarkConfig
 import com.example.imageprocessinglab.benchmark.BenchmarkController
 import com.example.imageprocessinglab.benchmark.DecodeStrategy
 import com.example.imageprocessinglab.benchmark.ExecutionModel
+import com.example.imageprocessinglab.benchmark.ExperimentInfo
+import com.example.imageprocessinglab.processing.NoImagesException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -59,14 +62,13 @@ class MainActivity : AppCompatActivity() {
     private var runningJob: Job? = null
 
     private var pendingExperiment: String? = null
-    private var permissionAsked = false
 
     private val permissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             val experiment = pendingExperiment
             pendingExperiment = null
             if (!granted) {
-                addLog("Không có quyền đọc ảnh -> dùng bộ ảnh synthetic.")
+                addLog("Chưa được cấp quyền đọc ảnh.")
             }
             if (experiment != null) startExperiment(experiment)
         }
@@ -80,7 +82,7 @@ class MainActivity : AppCompatActivity() {
         override fun onProgress(run: Int, runs: Int, done: Int, total: Int, label: String) {
             runOnUiThread {
                 val safeTotal = if (total > 0) total else 1
-                txtProgress.text = "Run $run/$runs · $done / $total images"
+                txtProgress.text = "Lần chạy $run/$runs · $done / $total ảnh"
                 progressBar.progress =
                     ((run - 1) * 100 + done * 100 / safeTotal) / runs
             }
@@ -148,8 +150,8 @@ class MainActivity : AppCompatActivity() {
         setupButtons()
         setupLogScroll()
 
-        addLog("Application initialized.")
-        addLog("Benchmark engine ready (đo thật, không mock).")
+        addLog("Ứng dụng đã khởi tạo.")
+        addLog("Sẵn sàng. Bấm E1–E7 ở thanh dưới để xem mô tả và chạy thí nghiệm.")
     }
 
     // =====================================================================
@@ -193,7 +195,7 @@ class MainActivity : AppCompatActivity() {
             textSize = 20f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            contentDescription = "Open settings"
+            contentDescription = "Mở cài đặt"
             isClickable = true
             isFocusable = true
             background = RippleDrawable(
@@ -210,13 +212,13 @@ class MainActivity : AppCompatActivity() {
                 marginStart = dp(14)
             }
             addView(TextView(context).apply {
-                text = "Image Processing Lab"
+                text = "Phòng thí nghiệm xử lý ảnh"
                 textSize = 20f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(Color.WHITE)
             })
             addView(TextView(context).apply {
-                text = "Benchmark Dashboard"
+                text = "Bảng điều khiển đo hiệu năng"
                 textSize = 12f
                 setTextColor(c("#CCDDD6FE"))
             })
@@ -238,7 +240,7 @@ class MainActivity : AppCompatActivity() {
 
         // Status card
         txtStatus = TextView(this).apply {
-            text = "● IDLE"
+            text = "● ĐANG CHỜ"
             textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(c("#C4B5FD"))
@@ -250,7 +252,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         txtProgress = TextView(this).apply {
-            text = "0 / 0 images"
+            text = "0 / 0 ảnh"
             textSize = 13f
             setTextColor(c("#CCDDD6FE"))
         }
@@ -264,7 +266,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val statusCard = glassCard().apply {
-            addView(cardTitle("STATUS"))
+            addView(cardTitle("TRẠNG THÁI"))
             addView(
                 txtStatus,
                 LinearLayout.LayoutParams(WRAP, WRAP).apply { topMargin = dp(10) }
@@ -281,19 +283,19 @@ class MainActivity : AppCompatActivity() {
         cards.addView(statusCard, LinearLayout.LayoutParams(MATCH, WRAP))
 
         // Results card
-        txtTotalTime = metric("Total Time: --")
-        txtThroughput = metric("Throughput: --")
-        txtPeakMemory = metric("Peak Memory: --")
-        txtGcCount = metric("GC Count: --")
-        txtMedian = metric("Median Latency: --")
-        txtP95 = metric("P95 Latency: --")
-        txtOutputSize = metric("Output Size: --")
+        txtTotalTime = metric("Tổng thời gian: --")
+        txtThroughput = metric("Thông lượng: --")
+        txtPeakMemory = metric("Bộ nhớ đỉnh: --")
+        txtGcCount = metric("Số lần GC: --")
+        txtMedian = metric("Độ trễ trung vị: --")
+        txtP95 = metric("Độ trễ P95: --")
+        txtOutputSize = metric("Dung lượng đầu ra: --")
         txtQuality = metric("PSNR / SSIM: --")
-        txtSpeedup = metric("Speedup: --")
+        txtSpeedup = metric("Tăng tốc: --")
 
         val resultsCard = glassCard().apply {
             addView(
-                cardTitle("RESULTS"),
+                cardTitle("KẾT QUẢ"),
                 LinearLayout.LayoutParams(WRAP, WRAP).apply { bottomMargin = dp(6) }
             )
             listOf(
@@ -318,7 +320,7 @@ class MainActivity : AppCompatActivity() {
             addView(txtLog, ViewGroup.LayoutParams(MATCH, WRAP))
         }
         val logCard = glassCard().apply {
-            addView(cardTitle("LOG"))
+            addView(cardTitle("NHẬT KÝ"))
             addView(
                 logScrollView,
                 LinearLayout.LayoutParams(MATCH, dp(180)).apply { topMargin = dp(10) }
@@ -394,16 +396,16 @@ class MainActivity : AppCompatActivity() {
             )
             settings.addView(spinner)
         }
-        addSetting("Batch size", spBatch)
-        addSetting("Threads", spThreads)
-        addSetting("Execution model", spExecution)
-        addSetting("Decode strategy", spDecode)
-        addSetting("Processing engine", spEngine)
-        addSetting("Output format", spFormat)
-        addSetting("Quality", spQuality)
+        addSetting("Số lượng ảnh", spBatch)
+        addSetting("Số luồng", spThreads)
+        addSetting("Mô hình thực thi", spExecution)
+        addSetting("Cách giải mã ảnh", spDecode)
+        addSetting("Engine xử lý", spEngine)
+        addSetting("Định dạng đầu ra", spFormat)
+        addSetting("Chất lượng nén", spQuality)
 
         settings.addView(
-            cardTitle("MEMORY POOLING"),
+            cardTitle("BỘ NHỚ ĐỆM (POOL)"),
             LinearLayout.LayoutParams(WRAP, WRAP).apply {
                 topMargin = dp(24)
                 bottomMargin = dp(8)
@@ -424,20 +426,20 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(24), dp(20), dp(24), dp(8))
             addView(TextView(context).apply {
-                text = "Settings"
+                text = "Cài đặt"
                 textSize = 24f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(Color.WHITE)
             })
             addView(TextView(context).apply {
-                text = "Benchmark configuration"
+                text = "Cấu hình thí nghiệm"
                 textSize = 13f
                 setTextColor(c("#CCDDD6FE"))
             })
         }
 
         btnCloseDrawer = MaterialButton(mctx).apply {
-            text = "Done"
+            text = "Xong"
             isAllCaps = false
             textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
@@ -741,21 +743,12 @@ class MainActivity : AppCompatActivity() {
 
         setupSpinner(
             spExecution,
-            listOf(
-                "Sequential",
-                "Thread Pool",
-                "Coroutines",
-                "Multi-stage Pipeline"
-            )
+            ExecutionModel.values().map { it.label }
         )
 
         setupSpinner(
             spDecode,
-            listOf(
-                "Baseline",
-                "inSampleSize",
-                "setTargetSize"
-            )
+            DecodeStrategy.values().map { it.label }
         )
 
         setupSpinner(
@@ -849,12 +842,194 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onExperimentClicked(experiment: String) {
+        showExperimentDialog(experiment)
+    }
+
+    private val materialContext by lazy {
+        ContextThemeWrapper(
+            this,
+            com.google.android.material.R.style.Theme_Material3_Dark_NoActionBar
+        )
+    }
+
+    /** Hộp thoại mô tả thí nghiệm: làm gì, kết quả chính là gì, rồi mới cho chạy. */
+    private fun showExperimentDialog(experiment: String) {
+
+        if (runningJob?.isActive == true) {
+            addLog("Đang có thí nghiệm chạy, vui lòng đợi hoàn tất.")
+            return
+        }
+
+        val info = ExperimentInfo.of(experiment)
+
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22), dp(22), dp(22), dp(16))
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(c("#FF3B2A8C"), c("#FF1E1B4B"))
+            ).apply {
+                cornerRadius = dpF(24)
+                setStroke(dp(1), c("#66FFFFFF"))
+            }
+        }
+
+        box.addView(cardTitle("THÍ NGHIỆM $experiment"))
+
+        box.addView(
+            TextView(this).apply {
+                text = info.title
+                textSize = 20f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.WHITE)
+            },
+            LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(6) }
+        )
+
+        box.addView(
+            TextView(this).apply {
+                text = info.description
+                textSize = 14f
+                setLineSpacing(0f, 1.15f)
+                setTextColor(c("#DDD6FE"))
+            },
+            LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(12) }
+        )
+
+        box.addView(
+            cardTitle("KẾT QUẢ CHÍNH"),
+            LinearLayout.LayoutParams(WRAP, WRAP).apply { topMargin = dp(16) }
+        )
+
+        box.addView(
+            TextView(this).apply {
+                text = info.mainOutputs
+                textSize = 14f
+                setTextColor(Color.WHITE)
+            },
+            LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(6) }
+        )
+
+        val dialog = AlertDialog.Builder(this).setView(box).create()
+
+        val closeButton = TextView(this).apply {
+            text = "Đóng"
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(c("#C4B5FD"))
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { dialog.dismiss() }
+        }
+
+        val runButton = MaterialButton(materialContext).apply {
+            text = "Chạy thí nghiệm"
+            isAllCaps = false
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            backgroundTintList = ColorStateList.valueOf(c("#8B5CF6"))
+            cornerRadius = dp(14)
+            setOnClickListener {
+                dialog.dismiss()
+                requestRun(experiment)
+            }
+        }
+
+        val buttons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            addView(closeButton)
+            addView(
+                runButton,
+                LinearLayout.LayoutParams(WRAP, dp(48)).apply { marginStart = dp(8) }
+            )
+        }
+        box.addView(
+            buttons,
+            LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(20) }
+        )
+
+        dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        dialog.show()
+        dialog.window?.setLayout(
+            (resources.displayMetrics.widthPixels * 0.92f).toInt(),
+            WRAP
+        )
+    }
+
+    /** Hộp thoại báo lỗi (cùng phong cách kính với hộp thoại mô tả thí nghiệm). */
+    private fun showErrorDialog(title: String, message: String) {
+
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22), dp(22), dp(22), dp(16))
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(c("#FF3B2A8C"), c("#FF1E1B4B"))
+            ).apply {
+                cornerRadius = dpF(24)
+                setStroke(dp(1), c("#66FFFFFF"))
+            }
+        }
+
+        box.addView(cardTitle("LỖI"))
+
+        box.addView(
+            TextView(this).apply {
+                text = title
+                textSize = 20f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.WHITE)
+            },
+            LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(6) }
+        )
+
+        box.addView(
+            TextView(this).apply {
+                text = message
+                textSize = 14f
+                setLineSpacing(0f, 1.15f)
+                setTextColor(c("#DDD6FE"))
+            },
+            LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(12) }
+        )
+
+        val dialog = AlertDialog.Builder(this).setView(box).create()
+
+        val okButton = MaterialButton(materialContext).apply {
+            text = "Đã hiểu"
+            isAllCaps = false
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            backgroundTintList = ColorStateList.valueOf(c("#8B5CF6"))
+            cornerRadius = dp(14)
+            setOnClickListener { dialog.dismiss() }
+        }
+        box.addView(
+            okButton,
+            LinearLayout.LayoutParams(WRAP, dp(48)).apply {
+                topMargin = dp(20)
+                gravity = Gravity.END
+            }
+        )
+
+        dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        dialog.show()
+        dialog.window?.setLayout(
+            (resources.displayMetrics.widthPixels * 0.92f).toInt(),
+            WRAP
+        )
+    }
+
+    private fun requestRun(experiment: String) {
 
         if (runningJob?.isActive == true) return
 
         val store = controller.store
-        if (!store.hasPermission() && !permissionAsked) {
-            permissionAsked = true
+        if (!store.hasPermission()) {
             pendingExperiment = experiment
             permissionLauncher.launch(store.requiredPermission())
         } else {
@@ -899,24 +1074,24 @@ class MainActivity : AppCompatActivity() {
         drawerLayout.closeDrawer(GravityCompat.START)
 
         // Update UI
-        txtStatus.text = "● RUNNING - $experiment"
-        txtProgress.text = "0 / $imageCount images"
+        txtStatus.text = "● ĐANG CHẠY - $experiment"
+        txtProgress.text = "0 / $imageCount ảnh"
         progressBar.progress = 0
 
         resetResults()
         setButtonsEnabled(false)
 
         addLog("--------------------------------")
-        addLog("Starting $experiment")
-        addLog("Images: $imageCount")
-        addLog("Threads: $threads")
-        addLog("Execution: $execution")
-        addLog("Decode: $decode")
+        addLog("Bắt đầu $experiment · ${ExperimentInfo.of(experiment).title}")
+        addLog("Số lượng ảnh: $imageCount")
+        addLog("Số luồng: $threads")
+        addLog("Mô hình thực thi: $execution")
+        addLog("Cách giải mã: $decode")
         addLog("Engine: $engine")
-        addLog("Format: $format")
-        addLog("Quality: $quality")
-        addLog("Bitmap Pool: $bitmapPool")
-        addLog("Buffer Pool: $bufferPool")
+        addLog("Định dạng: $format")
+        addLog("Chất lượng nén: $quality")
+        addLog("Bitmap Pool: ${if (bitmapPool) "bật" else "tắt"}")
+        addLog("Buffer Pool: ${if (bufferPool) "bật" else "tắt"}")
 
         runningJob = uiScope.launch {
             try {
@@ -924,9 +1099,15 @@ class MainActivity : AppCompatActivity() {
                 showResult(experiment, outcome)
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: NoImagesException) {
+                txtStatus.text = "● KHÔNG CÓ ẢNH"
+                txtProgress.text = "Không có ảnh để xử lý"
+                progressBar.progress = 0
+                addLog("LỖI: ${e.message?.substringBefore("\n")}")
+                showErrorDialog("Không có ảnh", e.message ?: "Không tìm thấy ảnh nào để xử lý.")
             } catch (t: Throwable) {
-                txtStatus.text = "● FAILED - $experiment"
-                addLog("ERROR: ${t.message ?: t.toString()}")
+                txtStatus.text = "● LỖI - $experiment"
+                addLog("LỖI: ${t.message ?: t.toString()}")
             } finally {
                 setButtonsEnabled(true)
             }
@@ -940,26 +1121,26 @@ class MainActivity : AppCompatActivity() {
         val result = outcome.best
 
         progressBar.progress = 100
-        txtProgress.text = "Completed ${outcome.results.size} run(s)"
+        txtProgress.text = "Hoàn tất ${outcome.results.size} lần chạy"
 
-        txtTotalTime.text = "Total Time: ${result.totalTimeMs} ms"
+        txtTotalTime.text = "Tổng thời gian: ${result.totalTimeMs} ms"
 
         txtThroughput.text = String.format(
-            Locale.US, "Throughput: %.2f images/sec", result.throughput
+            Locale.US, "Thông lượng: %.2f ảnh/giây", result.throughput
         )
 
         txtPeakMemory.text = String.format(
-            Locale.US, "Peak Memory: %.1f MB", result.peakMemoryMb
+            Locale.US, "Bộ nhớ đỉnh: %.1f MB", result.peakMemoryMb
         )
 
-        txtGcCount.text = "GC Count: ${result.gcCount}"
+        txtGcCount.text = "Số lần GC: ${result.gcCount}"
 
         txtMedian.text = String.format(
-            Locale.US, "Median Latency: %.2f ms", result.medianLatencyMs
+            Locale.US, "Độ trễ trung vị: %.2f ms", result.medianLatencyMs
         )
 
         txtP95.text = String.format(
-            Locale.US, "P95 Latency: %.2f ms", result.p95LatencyMs
+            Locale.US, "Độ trễ P95: %.2f ms", result.p95LatencyMs
         )
 
         val outputSize = if (result.outputSizeKb >= 1024) {
@@ -967,39 +1148,39 @@ class MainActivity : AppCompatActivity() {
         } else {
             String.format(Locale.US, "%.2f KB", result.outputSizeKb)
         }
-        txtOutputSize.text = "Output Size: $outputSize"
+        txtOutputSize.text = "Dung lượng đầu ra: $outputSize"
 
         txtQuality.text = String.format(
             Locale.US, "PSNR / SSIM: %.2f dB / %.4f", result.psnr, result.ssim
         )
 
         txtSpeedup.text = String.format(
-            Locale.US, "Speedup: %.2fx (%s)", result.speedup, result.label
+            Locale.US, "Tăng tốc: %.2fx (%s)", result.speedup, result.label
         )
 
-        txtStatus.text = "● COMPLETED - $experiment"
+        txtStatus.text = "● HOÀN TẤT - $experiment"
 
-        addLog("$experiment completed.")
-        addLog("Best: ${result.label}")
+        addLog("$experiment hoàn tất.")
+        addLog("Kết quả tốt nhất: ${result.label}")
         addLog(
             String.format(
-                Locale.US, "Throughput: %.2f images/sec", result.throughput
+                Locale.US, "Thông lượng: %.2f ảnh/giây", result.throughput
             )
         )
-        addLog("Total time: ${result.totalTimeMs} ms")
+        addLog("Tổng thời gian: ${result.totalTimeMs} ms")
     }
 
     private fun resetResults() {
 
-        txtTotalTime.text = "Total Time: --"
-        txtThroughput.text = "Throughput: --"
-        txtPeakMemory.text = "Peak Memory: --"
-        txtGcCount.text = "GC Count: --"
-        txtMedian.text = "Median Latency: --"
-        txtP95.text = "P95 Latency: --"
-        txtOutputSize.text = "Output Size: --"
+        txtTotalTime.text = "Tổng thời gian: --"
+        txtThroughput.text = "Thông lượng: --"
+        txtPeakMemory.text = "Bộ nhớ đỉnh: --"
+        txtGcCount.text = "Số lần GC: --"
+        txtMedian.text = "Độ trễ trung vị: --"
+        txtP95.text = "Độ trễ P95: --"
+        txtOutputSize.text = "Dung lượng đầu ra: --"
         txtQuality.text = "PSNR / SSIM: --"
-        txtSpeedup.text = "Speedup: --"
+        txtSpeedup.text = "Tăng tốc: --"
     }
 
     private fun addLog(message: String) {
