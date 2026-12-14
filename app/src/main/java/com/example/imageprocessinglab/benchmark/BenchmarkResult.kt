@@ -16,5 +16,11 @@ data class BenchmarkResult(
     val label: String = "",
     val threadsUsed: Int = 1,
     val processed: Int = 0,
-    val failed: Int = 0
+    val failed: Int = 0,
+    /** Cấu hình của lần chạy này (để ghi vào file CSV và chọn cấu hình tốt nhất). */
+    val config: BenchmarkConfig? = null,
+    /** Số file thực sự có trong thư mục output sau khi chạy (đọc lại từ đĩa). */
+    val outputFiles: Int = 0,
+    /** Tổng dung lượng các file đó trên đĩa (KB). */
+    val outputDiskKb: Double = 0.0
 )

@@ -160,7 +160,8 @@ class BenchmarkRunner(
             label = config.label,
             threadsUsed = threadsUsed,
             processed = processed,
-            failed = failed
+            failed = failed,
+            config = config
         )
     }
 
@@ -276,7 +277,7 @@ class BenchmarkRunner(
                 val test = BitmapFactory.decodeFile(processor.outputFile(outDir, i).path)
                 if (test != null) {
                     val sameSize = abs(test.width - ref.width) <= 2 &&
-                            abs(test.height - ref.height) <= 2
+                        abs(test.height - ref.height) <= 2
                     if (sameSize) {
                         val score = QualityMetrics.compare(ref, test)
                         psnr += score.psnr

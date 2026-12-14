@@ -1,6 +1,7 @@
 package com.example.imageprocessinglab.benchmark
 
 import android.content.Context
+import android.os.Build
 import com.example.imageprocessinglab.processing.ImageStore
 import com.example.imageprocessinglab.processing.NativeEngine
 import kotlinx.coroutines.Dispatchers
@@ -13,11 +14,14 @@ import java.util.Locale
  *
  *  E1: Baseline vs inSampleSize vs setTargetSize        (1 luồng)
  *  E2: có/không Bitmap pool + Buffer pool               (1 và N luồng)
- *  E3: Sequential (baseline) vs Thread pool vs Coroutines vs Pipeline  (cùng N luồng)
- *  E4: quét N = 1..8 với mô hình song song đang chọn
+ *  E3: Tầng 2 (Kotlin/Skia): tuần tự (mốc) + Thread Pool / Coroutines / Pipeline × N = 2, 4, 8
+ *  E4: Tầng 1 + 2: số luồng tốt nhất của E3 + inSampleSize + Bitmap/Buffer pool + Pipeline (Skia)
  *  E5: Skia vs C++ vs NEON (1 luồng, cùng ảnh)
  *  E6: JPEG vs WebP vs AVIF
- *  E7: baseline vs cấu hình đang chọn
+ *  E7: mốc cơ bản vs cấu hình tốt nhất tổng hợp từ E1–E6
+ *
+ * Sau mỗi thí nghiệm: đọc lại thư mục output để xác minh, ghi file CSV kết quả, và lưu cấu hình
+ * tốt nhất vào [BestSettings] cho E4/E7.
  */
 class BenchmarkController(context: Context) {
 
@@ -30,13 +34,21 @@ class BenchmarkController(context: Context) {
         val experiment: String,
         val results: List<BenchmarkResult>,
         /** Biến thể có throughput cao nhất. */
-        val best: BenchmarkResult
+        val best: BenchmarkResult,
+        /** Mô tả nguồn ảnh vào (để hiện trên Dashboard). */
+        val inputDescription: String,
+        /** Mô tả thư mục ảnh ra (số file, dung lượng, đường dẫn). */
+        val outputSummary: String,
+        /** Đường dẫn file CSV kết quả, null nếu không ghi được. */
+        val csvPath: String?
     )
 
     @Volatile
     private var cancelled = false
 
     val store = ImageStore(context.applicationContext)
+
+    val bestSettings = BestSettings(context.applicationContext)
 
     private val runner = BenchmarkRunner(store) { cancelled }
 
@@ -51,50 +63,61 @@ class BenchmarkController(context: Context) {
     ): Outcome {
         cancelled = false
 
-        var variants = buildVariants(experiment, base)
+        // E4: cố định cấu hình tối ưu tầng 1–2
+        val effective = if (experiment == "E3" || experiment == "E4") base.copy(engine = "Skia") else base
+
+        if (experiment == "E7") logBestForE7(listener)
+
+        var variants = buildVariants(experiment, effective)
 
         // ---- engine native (C++ / NEON): cần thư viện image_optimizer
-        if (variants.any { it.engine != "Skia" } && !NativeEngine.available) {
+        val nativeVariant = variants.firstOrNull { it.engine != "Skia" }
+        if (nativeVariant != null && !NativeEngine.available) {
             if (experiment == "E5") {
                 val skipped = variants.filter { it.engine != "Skia" }.joinToString { it.engine }
                 listener.onLog("Không nạp được thư viện native 'image_optimizer' -> bỏ qua: $skipped.")
+                listener.onLog("Chi tiết: ${nativeLoadDetail()}")
                 variants = variants.filter { it.engine == "Skia" }
             } else {
                 throw IllegalStateException(
                     "Không nạp được thư viện native 'image_optimizer' nên không dùng được engine " +
-                            "${base.engine}. Hãy chọn engine Skia hoặc kiểm tra lại phần build native."
+                        "${nativeVariant.engine}.\n\nChi tiết: ${nativeLoadDetail()}\n\n" +
+                        "Cách xử lý: chọn engine Skia trong Cài đặt, hoặc kiểm tra lại phần build native."
                 )
             }
         }
         if (experiment == "E5" && base.decode == DecodeStrategy.TARGET_SIZE) {
             listener.onLog("E5: dùng inSampleSize thay cho setTargetSize (setTargetSize tự resize nên không qua engine).")
         }
-        if (experiment == "E4" && base.execution == ExecutionModel.PIPELINE) {
-            listener.onLog("Lưu ý: Pipeline luôn dùng tối thiểu 3 luồng nên N=1,2 cho kết quả gần giống nhau.")
+        if (experiment == "E3") {
+            listener.onLog("Lưu ý: Pipeline luôn dùng tối thiểu 3 luồng nên N=2 gần giống N=3.")
         }
 
         // ---- I/O: đọc danh sách ảnh nguồn
         val (sources, outputPath) = withContext(Dispatchers.IO) {
             store.loadSources(base.imageCount) to store.outputDir().absolutePath
         }
-        val repeat = if (sources.uniqueCount < base.imageCount) {
-            " (lặp lại để đủ ${base.imageCount})"
+        val repeatText = if (sources.uniqueCount < base.imageCount) {
+            ", lặp lại để đủ ${base.imageCount}"
         } else {
             ""
         }
-        listener.onLog("Đọc ${sources.uniqueCount} ảnh từ bộ nhớ máy$repeat.")
-        listener.onLog("Output: $outputPath")
+        val inputDescription =
+            "Thư viện ảnh của máy (MediaStore): ${sources.uniqueCount} ảnh$repeatText"
+        listener.onLog("Ảnh vào: $inputDescription")
+        listener.onLog("Ảnh ra: $outputPath")
 
         // ---- chạy khởi động (không tính vào kết quả): JIT, page cache, để lần chạy đầu không bị thiệt
         listener.onLog("Chạy khởi động 8 ảnh (không tính vào kết quả)...")
         runner.run(
             experiment = experiment,
-            config = base.copy(
+            config = effective.copy(
                 label = "warm-up",
                 execution = ExecutionModel.SEQUENTIAL,
                 threads = 1,
                 bitmapPool = false,
-                bufferPool = false
+                bufferPool = false,
+                engine = "Skia"
             ),
             sources = sources.uris.take(8),
             onProgress = { _, _ -> },
@@ -121,10 +144,26 @@ class BenchmarkController(context: Context) {
                 onLog = { listener.onLog(it) }
             )
 
+            // Đọc lại thư mục output để xác minh file đã thực sự được ghi
+            val output = withContext(Dispatchers.IO) { store.inspectOutput() }
+
             val baselineMs = results.firstOrNull()?.totalTimeMs ?: raw.totalTimeMs
-            val result = raw.copy(speedup = baselineMs.toDouble() / raw.totalTimeMs)
+            val result = raw.copy(
+                speedup = baselineMs.toDouble() / raw.totalTimeMs,
+                outputFiles = output.fileCount,
+                outputDiskKb = output.totalBytes / 1024.0
+            )
             results.add(result)
+
             listener.onLog(describe(result))
+            listener.onLog(
+                "  Đọc lại thư mục ra: ${output.fileCount} file, ${formatBytes(output.totalBytes)}"
+            )
+            if (output.fileCount != result.processed) {
+                listener.onLog(
+                    "  ⚠ Số file ghi ra (${output.fileCount}) khác số ảnh xử lý (${result.processed})."
+                )
+            }
         }
 
         if (results.isEmpty()) {
@@ -145,8 +184,102 @@ class BenchmarkController(context: Context) {
             listener.onLog("★ Tốt nhất: ${best.label}")
         }
 
-        return Outcome(experiment, results, best)
+        // ---- lưu cấu hình tốt nhất cho E4/E7 (chỉ khi chạy đủ, không bị hủy giữa chừng)
+        if (!cancelled && results.size == variants.size) {
+            recordBest(experiment, results)
+            if (experiment != "E7") {
+                listener.onLog("Đã lưu cấu hình tốt nhất: ${bestSettings.describe()}")
+            }
+        }
+
+        // ---- file CSV kết quả
+        val csvPath = try {
+            withContext(Dispatchers.IO) {
+                ResultExporter.write(store.resultsDir(), experiment, results).absolutePath
+            }
+        } catch (t: Throwable) {
+            listener.onLog("Không ghi được file kết quả: ${t.message ?: t}")
+            null
+        }
+        if (csvPath != null) listener.onLog("Đã lưu file kết quả: $csvPath")
+
+        val last = results.last()
+        val outputSummary = "${last.outputFiles} file, " +
+            "${formatBytes((last.outputDiskKb * 1024).toLong())} tại $outputPath"
+
+        return Outcome(experiment, results, best, inputDescription, outputSummary, csvPath)
     }
+
+    // ====================================================================
+    //  Cấu hình tốt nhất (E4 dùng tầng 1–2, E7 dùng tất cả)
+    // ====================================================================
+
+    private fun logBestForE7(listener: Listener) {
+        val s = bestSettings
+        listener.onLog("E7 dùng cấu hình tốt nhất từ E1–E6: ${s.describe()}.")
+        val missing = s.missing()
+        if (missing.isNotEmpty()) {
+            listener.onLog("Chưa chạy ${missing.joinToString(", ")} -> mục đó lấy theo Cài đặt.")
+        }
+    }
+
+    /** Ghi lại lựa chọn tốt nhất (throughput cao nhất) của thí nghiệm vừa chạy. */
+    private fun recordBest(experiment: String, results: List<BenchmarkResult>) {
+        val s = bestSettings
+
+        fun bestConfig(list: List<BenchmarkResult>): BenchmarkConfig? =
+            list.maxByOrNull { it.throughput }?.config
+
+        when (experiment) {
+            "E1" -> bestConfig(results)?.let { s.decode = it.decode }
+
+            "E2" -> {
+                // So pool bật/tắt ở số luồng lớn nhất (đúng điều kiện dùng thật)
+                val maxThreads = results.maxOf { it.config?.threads ?: 1 }
+                bestConfig(results.filter { (it.config?.threads ?: 1) == maxThreads })?.let {
+                    s.bitmapPool = it.bitmapPool
+                    s.bufferPool = it.bufferPool
+                }
+            }
+
+            "E3" -> bestConfig(
+                results.filter { it.config?.execution != ExecutionModel.SEQUENTIAL }
+            )?.let {
+                s.execution = it.execution
+                s.threads = it.threads
+            }
+
+            // E4 so sánh "chỉ Tầng 2" với "Tầng 1 + 2": lưu cấu hình thắng
+            "E4" -> bestConfig(results)?.let {
+                s.decode = it.decode
+                s.bitmapPool = it.bitmapPool
+                s.bufferPool = it.bufferPool
+                s.execution = it.execution
+                s.threads = it.threads
+            }
+
+            "E5" -> bestConfig(results)?.let { s.engine = it.engine }
+
+            // AVIF đang dùng WebP thay thế nên không chọn làm "tốt nhất"
+            "E6" -> bestConfig(results.filter { it.config?.format != "AVIF" })
+                ?.let { s.format = it.format }
+        }
+    }
+
+    // ====================================================================
+    //  Tiện ích
+    // ====================================================================
+
+    private fun nativeLoadDetail(): String =
+        "${NativeEngine.loadError ?: "không rõ"} | ABI của máy: " +
+            Build.SUPPORTED_ABIS.joinToString()
+
+    private fun formatBytes(bytes: Long): String =
+        if (bytes >= 1024L * 1024L) {
+            String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
+        } else {
+            String.format(Locale.US, "%.1f KB", bytes / 1024.0)
+        }
 
     private fun describe(r: BenchmarkResult): String =
         String.format(
@@ -218,24 +351,54 @@ class BenchmarkController(context: Context) {
             }
 
             "E3" -> {
+                // Tầng 2 thuần: Skia, giải mã đầy đủ, không pool; chỉ đổi mô hình và số luồng
+                val tier2 = b.copy(
+                    engine = "Skia",
+                    decode = DecodeStrategy.BASELINE,
+                    bitmapPool = false,
+                    bufferPool = false
+                )
                 val list = arrayListOf(
-                    b.copy(
+                    tier2.copy(
                         label = "Tuần tự (mốc so sánh)",
                         execution = ExecutionModel.SEQUENTIAL, threads = 1
                     )
                 )
-                listOf(
-                    ExecutionModel.THREAD_POOL,
-                    ExecutionModel.COROUTINES,
-                    ExecutionModel.PIPELINE
-                ).forEach {
-                    list.add(b.copy(label = "${it.label} · N=$n", execution = it))
+                for (k in intArrayOf(2, 4, 8)) {
+                    listOf(
+                        ExecutionModel.THREAD_POOL,
+                        ExecutionModel.COROUTINES,
+                        ExecutionModel.PIPELINE
+                    ).forEach {
+                        list.add(tier2.copy(label = "${it.label} · N=$k", execution = it, threads = k))
+                    }
                 }
                 list
             }
 
-            "E4" -> (1..8).map { k ->
-                b.copy(label = "${parallel.label} · N=$k", execution = parallel, threads = k)
+            "E4" -> {
+                val s = bestSettings
+                // Số luồng + mô hình tốt nhất của E3 (nếu chưa chạy E3 thì lấy theo Cài đặt)
+                val n4 = s.threads ?: n
+                val model3 = s.execution ?: parallel
+                val tier2 = b.copy(
+                    engine = "Skia",
+                    decode = DecodeStrategy.BASELINE,
+                    bitmapPool = false,
+                    bufferPool = false,
+                    execution = model3,
+                    threads = n4
+                )
+                listOf(
+                    tier2.copy(label = "Chỉ Tầng 2 · ${model3.label} · N=$n4"),
+                    tier2.copy(
+                        label = "Tầng 1+2 · Pipeline · N=$n4",
+                        decode = DecodeStrategy.SAMPLE_SIZE,
+                        bitmapPool = true,
+                        bufferPool = true,
+                        execution = ExecutionModel.PIPELINE
+                    )
+                )
             }
 
             "E5" -> listOf("Skia", "C++", "NEON").map {
@@ -256,15 +419,28 @@ class BenchmarkController(context: Context) {
                 b.copy(label = "Định dạng: $it", format = it)
             }
 
-            "E7" -> listOf(
-                b.copy(
-                    label = "Mốc cơ bản",
-                    execution = ExecutionModel.SEQUENTIAL, threads = 1,
-                    decode = DecodeStrategy.BASELINE,
-                    bitmapPool = false, bufferPool = false
-                ),
-                b.copy(label = "Cấu hình đã chọn")
-            )
+            "E7" -> {
+                val s = bestSettings
+                listOf(
+                    b.copy(
+                        label = "Mốc cơ bản",
+                        execution = ExecutionModel.SEQUENTIAL, threads = 1,
+                        decode = DecodeStrategy.BASELINE,
+                        bitmapPool = false, bufferPool = false,
+                        engine = "Skia", format = "JPEG"
+                    ),
+                    b.copy(
+                        label = "Cấu hình tốt nhất",
+                        decode = s.decode ?: b.decode,
+                        bitmapPool = s.bitmapPool ?: b.bitmapPool,
+                        bufferPool = s.bufferPool ?: b.bufferPool,
+                        execution = s.execution ?: b.execution,
+                        threads = s.threads ?: b.threads,
+                        engine = s.engine ?: b.engine,
+                        format = s.format ?: b.format
+                    )
+                )
+            }
 
             else -> listOf(b)
         }

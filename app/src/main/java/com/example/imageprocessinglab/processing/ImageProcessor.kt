@@ -283,11 +283,18 @@ class ImageProcessor(
  * [NativeImageProcessor] (vì object đó nạp thư viện ngay trong init, thiếu thư viện sẽ crash).
  */
 object NativeEngine {
+
+    /** Lý do nạp thất bại (nếu có), để hiển thị cho người dùng. */
+    @Volatile
+    var loadError: String? = null
+        private set
+
     val available: Boolean by lazy {
         try {
             System.loadLibrary("image_optimizer")
             true
         } catch (e: UnsatisfiedLinkError) {
+            loadError = e.message ?: e.toString()
             false
         }
     }

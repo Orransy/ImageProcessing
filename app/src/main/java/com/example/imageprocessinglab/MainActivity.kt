@@ -52,6 +52,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import com.google.android.material.button.MaterialButton
+import java.io.File
 import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
@@ -117,6 +118,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var txtOutputSize: TextView
     private lateinit var txtQuality: TextView
     private lateinit var txtSpeedup: TextView
+    private lateinit var txtInput: TextView
+    private lateinit var txtOutput: TextView
+    private lateinit var txtCsv: TextView
+    private var lastCsvPath: String? = null
 
     // Settings
     private lateinit var spBatch: Spinner
@@ -292,15 +297,31 @@ class MainActivity : AppCompatActivity() {
         txtOutputSize = metric("Dung lượng đầu ra: --")
         txtQuality = metric("PSNR / SSIM: --")
         txtSpeedup = metric("Tăng tốc: --")
+        txtInput = metric("Ảnh vào: --").apply { textSize = 13f }
+        txtOutput = metric("Ảnh ra: --").apply { textSize = 13f }
+        txtCsv = metric("File kết quả: --").apply {
+            textSize = 13f
+            setTextColor(c("#C4B5FD"))
+            setOnClickListener { lastCsvPath?.let { showCsvDialog(it) } }
+        }
 
         val resultsCard = glassCard().apply {
+            addView(cardTitle("KẾT QUẢ"))
             addView(
-                cardTitle("KẾT QUẢ"),
-                LinearLayout.LayoutParams(WRAP, WRAP).apply { bottomMargin = dp(6) }
+                TextView(context).apply {
+                    text = "ⓘ Giải thích các thông số"
+                    textSize = 13f
+                    setTextColor(c("#C4B5FD"))
+                    setPadding(0, dp(6), 0, dp(8))
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener { showGlossaryDialog() }
+                }
             )
             listOf(
                 txtTotalTime, txtThroughput, txtPeakMemory, txtGcCount,
-                txtMedian, txtP95, txtOutputSize, txtQuality, txtSpeedup
+                txtMedian, txtP95, txtOutputSize, txtQuality, txtSpeedup,
+                txtInput, txtOutput, txtCsv
             ).forEach { addView(it, LinearLayout.LayoutParams(MATCH, WRAP)) }
         }
         cards.addView(
@@ -703,7 +724,7 @@ class MainActivity : AppCompatActivity() {
         ViewCompat.setOnApplyWindowInsetsListener(drawerLayout) { _, insets ->
             val bars = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or
-                        WindowInsetsCompat.Type.displayCutout()
+                    WindowInsetsCompat.Type.displayCutout()
             )
 
             topBar.setPadding(dp(16), dp(12) + bars.top, dp(16), dp(8))
@@ -896,6 +917,9 @@ class MainActivity : AppCompatActivity() {
             LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(12) }
         )
 
+        addDialogSection(box, "CỐ ĐỊNH", info.fixed)
+        addDialogSection(box, "THAY ĐỔI", info.varies)
+
         box.addView(
             cardTitle("KẾT QUẢ CHÍNH"),
             LinearLayout.LayoutParams(WRAP, WRAP).apply { topMargin = dp(16) }
@@ -910,7 +934,9 @@ class MainActivity : AppCompatActivity() {
             LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(6) }
         )
 
-        val dialog = AlertDialog.Builder(this).setView(box).create()
+        val dialog = AlertDialog.Builder(this)
+            .setView(ScrollView(this).apply { addView(box) })
+            .create()
 
         val closeButton = TextView(this).apply {
             text = "Đóng"
@@ -959,9 +985,32 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
-    /** Hộp thoại báo lỗi (cùng phong cách kính với hộp thoại mô tả thí nghiệm). */
-    private fun showErrorDialog(title: String, message: String) {
+    /** Thêm một mục (tiêu đề nhỏ + nội dung) vào hộp thoại mô tả thí nghiệm. */
+    private fun addDialogSection(box: LinearLayout, title: String, text: String) {
+        if (text.isBlank()) return
+        box.addView(
+            cardTitle(title),
+            LinearLayout.LayoutParams(WRAP, WRAP).apply { topMargin = dp(16) }
+        )
+        box.addView(
+            TextView(this).apply {
+                this.text = text
+                textSize = 14f
+                setLineSpacing(0f, 1.15f)
+                setTextColor(Color.WHITE)
+            },
+            LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(6) }
+        )
+    }
 
+    /** Hộp thoại thông tin / báo lỗi dùng chung (phong cách kính). */
+    private fun showInfoDialog(
+        tag: String,
+        title: String,
+        message: String,
+        monospace: Boolean = false,
+        buttonText: String = "Đã hiểu"
+    ) {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(22), dp(22), dp(22), dp(16))
@@ -974,7 +1023,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        box.addView(cardTitle("LỖI"))
+        box.addView(cardTitle(tag))
 
         box.addView(
             TextView(this).apply {
@@ -986,20 +1035,31 @@ class MainActivity : AppCompatActivity() {
             LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(6) }
         )
 
+        val body = TextView(this).apply {
+            text = message
+            textSize = if (monospace) 12f else 14f
+            if (monospace) typeface = Typeface.MONOSPACE
+            setLineSpacing(0f, 1.15f)
+            setTextColor(c("#DDD6FE"))
+            setTextIsSelectable(true)
+        }
+        // Nội dung dài thì cho cuộn, giới hạn tối đa 50% chiều cao màn hình
+        val bodyHeight = if (message.length > 500) {
+            (resources.displayMetrics.heightPixels * 0.5f).toInt()
+        } else {
+            WRAP
+        }
         box.addView(
-            TextView(this).apply {
-                text = message
-                textSize = 14f
-                setLineSpacing(0f, 1.15f)
-                setTextColor(c("#DDD6FE"))
-            },
-            LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(12) }
+            ScrollView(this).apply { addView(body, ViewGroup.LayoutParams(MATCH, WRAP)) },
+            LinearLayout.LayoutParams(MATCH, bodyHeight).apply { topMargin = dp(12) }
         )
 
-        val dialog = AlertDialog.Builder(this).setView(box).create()
+        val dialog = AlertDialog.Builder(this)
+            .setView(box)
+            .create()
 
         val okButton = MaterialButton(materialContext).apply {
-            text = "Đã hiểu"
+            text = buttonText
             isAllCaps = false
             textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
@@ -1021,6 +1081,34 @@ class MainActivity : AppCompatActivity() {
         dialog.window?.setLayout(
             (resources.displayMetrics.widthPixels * 0.92f).toInt(),
             WRAP
+        )
+    }
+
+    private fun showErrorDialog(title: String, message: String) =
+        showInfoDialog("LỖI", title, message)
+
+    /** Giải thích ý nghĩa các thông số trong thẻ KẾT QUẢ. */
+    private fun showGlossaryDialog() {
+        val message = ExperimentInfo.METRICS.joinToString("\n\n") { (name, meaning) ->
+            "• $name\n$meaning"
+        }
+        showInfoDialog("THÔNG SỐ", "Giải thích các thông số kết quả", message)
+    }
+
+    /** Đọc và hiển thị nội dung file CSV kết quả đầu ra. */
+    private fun showCsvDialog(path: String) {
+        val file = File(path)
+        val content = try {
+            file.readText(Charsets.UTF_8).removePrefix("\uFEFF")
+        } catch (t: Throwable) {
+            "Không đọc được file: ${t.message ?: t}"
+        }
+        showInfoDialog(
+            "FILE KẾT QUẢ",
+            file.name,
+            "Đường dẫn:\n$path\n\n$content",
+            monospace = true,
+            buttonText = "Đóng"
         )
     }
 
@@ -1158,6 +1246,16 @@ class MainActivity : AppCompatActivity() {
             Locale.US, "Tăng tốc: %.2fx (%s)", result.speedup, result.label
         )
 
+        txtInput.text = "Ảnh vào: ${outcome.inputDescription}"
+        txtOutput.text = "Ảnh ra: ${outcome.outputSummary}"
+        val csv = outcome.csvPath
+        lastCsvPath = csv
+        txtCsv.text = if (csv != null) {
+            "File kết quả: ${File(csv).name} (bấm để xem)"
+        } else {
+            "File kết quả: không ghi được"
+        }
+
         txtStatus.text = "● HOÀN TẤT - $experiment"
 
         addLog("$experiment hoàn tất.")
@@ -1181,6 +1279,10 @@ class MainActivity : AppCompatActivity() {
         txtOutputSize.text = "Dung lượng đầu ra: --"
         txtQuality.text = "PSNR / SSIM: --"
         txtSpeedup.text = "Tăng tốc: --"
+        txtInput.text = "Ảnh vào: --"
+        txtOutput.text = "Ảnh ra: --"
+        txtCsv.text = "File kết quả: --"
+        lastCsvPath = null
     }
 
     private fun addLog(message: String) {

@@ -29,6 +29,14 @@ android {
             )
         }
     }
+    // Build thư viện native "image_optimizer" từ src/main/cpp/CMakeLists.txt
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11

@@ -44,7 +44,7 @@ class ImageStore(context: Context) {
 
     fun hasPermission(): Boolean =
         ContextCompat.checkSelfPermission(context, requiredPermission()) ==
-                PackageManager.PERMISSION_GRANTED
+            PackageManager.PERMISSION_GRANTED
 
     // ------------------------------------------------------------------ read
 
@@ -59,10 +59,10 @@ class ImageStore(context: Context) {
             throw NoImagesException(
                 if (!hasPermission()) {
                     "Ứng dụng chưa được cấp quyền đọc ảnh nên không có ảnh để xử lý.\n\n" +
-                            "Hãy vào Cài đặt của máy > Ứng dụng > cấp quyền truy cập ảnh, rồi thử lại."
+                        "Hãy vào Cài đặt của máy > Ứng dụng > cấp quyền truy cập ảnh, rồi thử lại."
                 } else {
                     "Không có ảnh nào trong bộ nhớ máy (JPEG, PNG hoặc WebP) để xử lý.\n\n" +
-                            "Hãy thêm ảnh vào thư viện ảnh của máy rồi thử lại."
+                        "Hãy thêm ảnh vào thư viện ảnh của máy rồi thử lại."
                 }
             )
         }
@@ -100,6 +100,22 @@ class ImageStore(context: Context) {
     fun outputDir(): File {
         val root = context.getExternalFilesDir(null) ?: context.filesDir
         return File(root, "bench_out").apply { mkdirs() }
+    }
+
+    /** Thông tin thư mục output đọc lại từ đĩa. */
+    data class OutputInfo(val path: String, val fileCount: Int, val totalBytes: Long)
+
+    /** Đọc lại thư mục output: có bao nhiêu file và tổng dung lượng thật trên đĩa. */
+    fun inspectOutput(): OutputInfo {
+        val dir = outputDir()
+        val files = dir.listFiles()?.filter { it.isFile } ?: emptyList()
+        return OutputInfo(dir.absolutePath, files.size, files.sumOf { it.length() })
+    }
+
+    /** Thư mục chứa các file kết quả CSV (không bị xóa giữa các lần chạy). */
+    fun resultsDir(): File {
+        val root = context.getExternalFilesDir(null) ?: context.filesDir
+        return File(root, "bench_results").apply { mkdirs() }
     }
 
     /** Xóa toàn bộ ảnh output của lần chạy trước. Trả về số file đã xóa. */
