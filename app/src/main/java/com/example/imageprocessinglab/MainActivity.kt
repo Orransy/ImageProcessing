@@ -2,6 +2,7 @@ package com.example.imageprocessinglab
 
 import android.annotation.SuppressLint
 import android.content.res.ColorStateList
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorFilter
@@ -21,6 +22,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ArrayAdapter
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -51,6 +53,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import com.example.imageprocessinglab.processing.ImageStore
+import android.content.Intent
 import com.google.android.material.button.MaterialButton
 import java.io.File
 import java.util.Locale
@@ -64,13 +69,29 @@ class MainActivity : AppCompatActivity() {
 
     private var pendingExperiment: String? = null
 
-    private val permissionLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+    /** Chọn thư mục ảnh nguồn (Storage Access Framework). */
+    private val folderLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
             val experiment = pendingExperiment
             pendingExperiment = null
-            if (!granted) {
-                addLog("Chưa được cấp quyền đọc ảnh.")
+
+            if (uri == null) {
+                addLog("Chưa chọn thư mục ảnh nguồn.")
+                return@registerForActivityResult
             }
+
+            try {
+                contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (e: SecurityException) {
+                // Vẫn dùng được trong phiên hiện tại
+            }
+            controller.store.setSourceFolder(uri)
+            refreshFolderLabel()
+            addLog("Đã chọn thư mục ảnh nguồn: ${txtFolder.text}")
+
+            // Nếu người dùng đang bấm chạy thí nghiệm thì chạy luôn
             if (experiment != null) startExperiment(experiment)
         }
 
@@ -121,6 +142,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var txtInput: TextView
     private lateinit var txtOutput: TextView
     private lateinit var txtCsv: TextView
+    private lateinit var txtFolder: TextView
+    private lateinit var galleryCard: LinearLayout
+    private lateinit var galleryList: LinearLayout
+    private lateinit var txtGalleryTitle: TextView
+    private var thumbJob: Job? = null
     private var lastCsvPath: String? = null
 
     // Settings
@@ -305,6 +331,40 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { lastCsvPath?.let { showCsvDialog(it) } }
         }
 
+        // Thư mục ảnh nguồn
+        txtFolder = TextView(this).apply {
+            textSize = 14f
+            setTextColor(Color.WHITE)
+            setLineSpacing(0f, 1.1f)
+        }
+        val btnPickFolder = MaterialButton(mctx).apply {
+            text = "Chọn thư mục ảnh"
+            isAllCaps = false
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            backgroundTintList = ColorStateList.valueOf(c("#8B5CF6"))
+            cornerRadius = dp(14)
+            setOnClickListener {
+                if (runningJob?.isActive != true) folderLauncher.launch(null)
+            }
+        }
+        val folderCard = glassCard().apply {
+            addView(cardTitle("THƯ MỤC ẢNH NGUỒN"))
+            addView(
+                txtFolder,
+                LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) }
+            )
+            addView(
+                btnPickFolder,
+                LinearLayout.LayoutParams(WRAP, dp(46)).apply { topMargin = dp(12) }
+            )
+        }
+        cards.addView(
+            folderCard,
+            LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(14) }
+        )
+
         val resultsCard = glassCard().apply {
             addView(cardTitle("KẾT QUẢ"))
             addView(
@@ -328,6 +388,24 @@ class MainActivity : AppCompatActivity() {
             resultsCard,
             LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(14) }
         )
+
+        // Danh sách 20 ảnh đầu tiên sau khi chạy
+        txtGalleryTitle = cardTitle("ẢNH ĐÃ XỬ LÝ")
+        galleryList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        galleryCard = glassCard().apply {
+            visibility = View.GONE
+            addView(txtGalleryTitle)
+            addView(
+                galleryList,
+                LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) }
+            )
+        }
+        cards.addView(
+            galleryCard,
+            LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(14) }
+        )
+
+        refreshFolderLabel()
 
         // Log card
         txtLog = TextView(this).apply {
@@ -1009,7 +1087,8 @@ class MainActivity : AppCompatActivity() {
         title: String,
         message: String,
         monospace: Boolean = false,
-        buttonText: String = "Đã hiểu"
+        buttonText: String = "Đã hiểu",
+        onButton: (() -> Unit)? = null
     ) {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1066,7 +1145,10 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.WHITE)
             backgroundTintList = ColorStateList.valueOf(c("#8B5CF6"))
             cornerRadius = dp(14)
-            setOnClickListener { dialog.dismiss() }
+            setOnClickListener {
+                dialog.dismiss()
+                onButton?.invoke()
+            }
         }
         box.addView(
             okButton,
@@ -1116,12 +1198,34 @@ class MainActivity : AppCompatActivity() {
 
         if (runningJob?.isActive == true) return
 
-        val store = controller.store
-        if (!store.hasPermission()) {
+        // Bắt buộc có thư mục ảnh nguồn để nạp ảnh
+        if (controller.store.sourceFolder() == null) {
             pendingExperiment = experiment
-            permissionLauncher.launch(store.requiredPermission())
-        } else {
-            startExperiment(experiment)
+            showInfoDialog(
+                tag = "CẦN THƯ MỤC ẢNH",
+                title = "Chưa chọn thư mục ảnh nguồn",
+                message = "Cần chọn thư mục chứa ảnh để nạp vào thí nghiệm $experiment.\n\n" +
+                    "Bấm \"Chọn thư mục\", chọn thư mục có ảnh JPEG, PNG hoặc WebP " +
+                    "(thư mục con cũng được lấy).",
+                buttonText = "Chọn thư mục",
+                onButton = { folderLauncher.launch(null) }
+            )
+            return
+        }
+        startExperiment(experiment)
+    }
+
+    /** Hiện tên thư mục ảnh nguồn hiện tại. */
+    private fun refreshFolderLabel() {
+        val store = controller.store
+        if (store.sourceFolder() == null) {
+            txtFolder.text = "Chưa chọn thư mục. Bấm nút bên dưới để chọn thư mục chứa ảnh."
+            return
+        }
+        txtFolder.text = "Đang đọc tên thư mục..."
+        uiScope.launch {
+            val name = withContext(Dispatchers.IO) { store.sourceFolderName() }
+            txtFolder.text = "Thư mục: ${name ?: "đã chọn"}"
         }
     }
 
@@ -1258,6 +1362,8 @@ class MainActivity : AppCompatActivity() {
 
         txtStatus.text = "● HOÀN TẤT - $experiment"
 
+        showGallery(outcome)
+
         addLog("$experiment hoàn tất.")
         addLog("Kết quả tốt nhất: ${result.label}")
         addLog(
@@ -1283,7 +1389,115 @@ class MainActivity : AppCompatActivity() {
         txtOutput.text = "Ảnh ra: --"
         txtCsv.text = "File kết quả: --"
         lastCsvPath = null
+
+        thumbJob?.cancel()
+        galleryList.removeAllViews()
+        galleryCard.visibility = View.GONE
     }
+
+    // ------------------------------------------------------------------ danh sách ảnh xem trước
+
+    private fun showGallery(outcome: BenchmarkController.Outcome) {
+        val items = outcome.previews
+        galleryList.removeAllViews()
+        if (items.isEmpty()) {
+            galleryCard.visibility = View.GONE
+            return
+        }
+
+        txtGalleryTitle.text = "${items.size} ẢNH ĐẦU TIÊN (LẦN CHẠY CUỐI: ${outcome.previewLabel.uppercase(Locale.ROOT)})"
+        galleryCard.visibility = View.VISIBLE
+
+        val thumbs = ArrayList<Pair<ImageView, String>>()
+        for (item in items) {
+            val thumb = ImageView(this).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                background = GradientDrawable().apply {
+                    setColor(c("#33FFFFFF"))
+                    cornerRadius = dpF(12)
+                }
+                clipToOutline = true
+            }
+            thumbs.add(thumb to item.outputPath)
+
+            val info = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(TextView(context).apply {
+                    text = item.sourceName
+                    textSize = 14f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(Color.WHITE)
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+                })
+                addView(
+                    TextView(context).apply {
+                        text = "${item.outputWidth}×${item.outputHeight} · ${item.format} · " +
+                            formatKb(item.outputKb)
+                        textSize = 12f
+                        setTextColor(c("#86EFAC"))
+                    },
+                    LinearLayout.LayoutParams(WRAP, WRAP).apply { topMargin = dp(2) }
+                )
+                addView(
+                    TextView(context).apply {
+                        text = String.format(Locale.US, "RAM ≈ %.2f MB", item.ramMb) +
+                            if (item.sourceKb > 0) " · giảm ${item.reducedPercent}% dung lượng" else ""
+                        textSize = 12f
+                        setTextColor(c("#DDD6FE"))
+                    },
+                    LinearLayout.LayoutParams(WRAP, WRAP).apply { topMargin = dp(2) }
+                )
+                addView(
+                    TextView(context).apply {
+                        text = "Gốc: ${item.sourceWidth}×${item.sourceHeight}" +
+                            if (item.sourceKb > 0) " · ${formatKb(item.sourceKb)}" else ""
+                        textSize = 11f
+                        setTextColor(c("#B8AEE8"))
+                    },
+                    LinearLayout.LayoutParams(WRAP, WRAP).apply { topMargin = dp(2) }
+                )
+            }
+
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                background = glassField()
+                addView(thumb, LinearLayout.LayoutParams(dp(76), dp(76)))
+                addView(
+                    info,
+                    LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginStart = dp(12) }
+                )
+            }
+            galleryList.addView(
+                row,
+                LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) }
+            )
+        }
+
+        // Giải mã ảnh thu nhỏ ở luồng nền, gắn vào danh sách dần dần
+        thumbJob?.cancel()
+        thumbJob = uiScope.launch {
+            for ((view, path) in thumbs) {
+                val bmp = withContext(Dispatchers.IO) { decodeThumbnail(path, 240) }
+                if (bmp != null) view.setImageBitmap(bmp)
+            }
+        }
+    }
+
+    private fun decodeThumbnail(path: String, targetPx: Int): android.graphics.Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= targetPx && bounds.outHeight / (sample * 2) >= targetPx) {
+            sample *= 2
+        }
+        return BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
+    }
+
+    private fun formatKb(kb: Double): String =
+        if (kb >= 1024) String.format(Locale.US, "%.2f MB", kb / 1024) else String.format(Locale.US, "%.0f KB", kb)
 
     private fun addLog(message: String) {
         txtLog.append("\n$message")

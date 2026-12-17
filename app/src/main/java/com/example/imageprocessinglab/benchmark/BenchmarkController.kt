@@ -40,7 +40,11 @@ class BenchmarkController(context: Context) {
         /** Mô tả thư mục ảnh ra (số file, dung lượng, đường dẫn). */
         val outputSummary: String,
         /** Đường dẫn file CSV kết quả, null nếu không ghi được. */
-        val csvPath: String?
+        val csvPath: String?,
+        /** Tối đa 20 ảnh đầu tiên của lần chạy cuối (đọc lại từ thư mục output). */
+        val previews: List<ImageStore.PreviewItem>,
+        /** Tên lần chạy mà ảnh xem trước thuộc về. */
+        val previewLabel: String
     )
 
     @Volatile
@@ -97,13 +101,14 @@ class BenchmarkController(context: Context) {
         val (sources, outputPath) = withContext(Dispatchers.IO) {
             store.loadSources(base.imageCount) to store.outputDir().absolutePath
         }
+        val folderName = withContext(Dispatchers.IO) { store.sourceFolderName() } ?: "đã chọn"
         val repeatText = if (sources.uniqueCount < base.imageCount) {
             ", lặp lại để đủ ${base.imageCount}"
         } else {
             ""
         }
         val inputDescription =
-            "Thư viện ảnh của máy (MediaStore): ${sources.uniqueCount} ảnh$repeatText"
+            "Thư mục \"$folderName\": ${sources.uniqueCount} ảnh$repeatText"
         listener.onLog("Ảnh vào: $inputDescription")
         listener.onLog("Ảnh ra: $outputPath")
 
@@ -203,11 +208,22 @@ class BenchmarkController(context: Context) {
         }
         if (csvPath != null) listener.onLog("Đã lưu file kết quả: $csvPath")
 
+        // ---- đọc lại tối đa 20 ảnh đầu để hiển thị xem trước
+        val previews = try {
+            withContext(Dispatchers.IO) { store.buildPreview(sources, 20) }
+        } catch (t: Throwable) {
+            listener.onLog("Không đọc được ảnh xem trước: ${t.message ?: t}")
+            emptyList()
+        }
+
         val last = results.last()
         val outputSummary = "${last.outputFiles} file, " +
             "${formatBytes((last.outputDiskKb * 1024).toLong())} tại $outputPath"
 
-        return Outcome(experiment, results, best, inputDescription, outputSummary, csvPath)
+        return Outcome(
+            experiment, results, best, inputDescription, outputSummary, csvPath,
+            previews, last.label
+        )
     }
 
     // ====================================================================
