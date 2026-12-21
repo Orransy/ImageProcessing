@@ -2,7 +2,11 @@ package com.example.imageprocessinglab
 
 import android.annotation.SuppressLint
 import android.content.res.ColorStateList
+import android.app.Dialog
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.graphics.RectF
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorFilter
@@ -18,10 +22,14 @@ import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RippleDrawable
 import android.os.Bundle
 import android.view.ContextThemeWrapper
+import android.view.GestureDetector
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ArrayAdapter
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -146,6 +154,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var galleryCard: LinearLayout
     private lateinit var galleryList: LinearLayout
     private lateinit var txtGalleryTitle: TextView
+    private lateinit var txtGalleryHint: TextView
     private var thumbJob: Job? = null
     private var lastCsvPath: String? = null
 
@@ -243,7 +252,7 @@ class MainActivity : AppCompatActivity() {
                 marginStart = dp(14)
             }
             addView(TextView(context).apply {
-                text = "Phòng thí nghiệm xử lý ảnh"
+                text = "Ứng dụng xử lý ảnh"
                 textSize = 20f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(Color.WHITE)
@@ -390,11 +399,20 @@ class MainActivity : AppCompatActivity() {
         )
 
         // Danh sách 20 ảnh đầu tiên sau khi chạy
-        txtGalleryTitle = cardTitle("ẢNH ĐÃ XỬ LÝ")
+        txtGalleryTitle = cardTitle("CÁC ẢNH ĐÃ ĐƯỢC XỬ LÝ")
+        txtGalleryHint = TextView(this).apply {
+            text = "Bấm vào ảnh để phóng to"
+            textSize = 12f
+            setTextColor(c("#B8AEE8"))
+        }
         galleryList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         galleryCard = glassCard().apply {
             visibility = View.GONE
             addView(txtGalleryTitle)
+            addView(
+                txtGalleryHint,
+                LinearLayout.LayoutParams(WRAP, WRAP).apply { topMargin = dp(6) }
+            )
             addView(
                 galleryList,
                 LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) }
@@ -531,7 +549,7 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(Color.WHITE)
             })
             addView(TextView(context).apply {
-                text = "Cấu hình thí nghiệm"
+                text = "Cấu hình"
                 textSize = 13f
                 setTextColor(c("#CCDDD6FE"))
             })
@@ -955,7 +973,7 @@ class MainActivity : AppCompatActivity() {
     private fun showExperimentDialog(experiment: String) {
 
         if (runningJob?.isActive == true) {
-            addLog("Đang có thí nghiệm chạy, vui lòng đợi hoàn tất.")
+            addLog("Đang xử lý hình ảnh, vui lòng đợi hoàn tất.")
             return
         }
 
@@ -1028,7 +1046,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val runButton = MaterialButton(materialContext).apply {
-            text = "Chạy thí nghiệm"
+            text = "Xử lý ảnh"
             isAllCaps = false
             textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
@@ -1395,7 +1413,7 @@ class MainActivity : AppCompatActivity() {
         galleryCard.visibility = View.GONE
     }
 
-    // ------------------------------------------------------------------ danh sách ảnh xem trước
+    // danh sách ảnh xem trước
 
     private fun showGallery(outcome: BenchmarkController.Outcome) {
         val items = outcome.previews
@@ -1405,7 +1423,8 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        txtGalleryTitle.text = "${items.size} ẢNH ĐẦU TIÊN (LẦN CHẠY CUỐI: ${outcome.previewLabel.uppercase(Locale.ROOT)})"
+        txtGalleryTitle.text = "CÁC ẢNH ĐÃ ĐƯỢC XỬ LÝ"
+        txtGalleryHint.text = "Bấm vào ảnh để phóng to · kết quả của lần chạy cuối: ${outcome.previewLabel}"
         galleryCard.visibility = View.VISIBLE
 
         val thumbs = ArrayList<Pair<ImageView, String>>()
@@ -1464,6 +1483,9 @@ class MainActivity : AppCompatActivity() {
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(dp(8), dp(8), dp(8), dp(8))
                 background = glassField()
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { showImageZoom(item) }
                 addView(thumb, LinearLayout.LayoutParams(dp(76), dp(76)))
                 addView(
                     info,
@@ -1483,6 +1505,82 @@ class MainActivity : AppCompatActivity() {
                 val bmp = withContext(Dispatchers.IO) { decodeThumbnail(path, 240) }
                 if (bmp != null) view.setImageBitmap(bmp)
             }
+        }
+    }
+
+    /** Mở ảnh đã xử lý toàn màn hình: chụm 2 ngón để phóng to, kéo để di chuyển, bấm đúp để phóng/thu. */
+    private fun showImageZoom(item: ImageStore.PreviewItem) {
+        val dialog = Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+
+        val zoomView = ZoomImageView(this)
+
+        val caption = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(36), dp(64), dp(14))
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(c("#CC000000"), c("#00000000"))
+            )
+            addView(TextView(context).apply {
+                text = item.sourceName
+                textSize = 15f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.WHITE)
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+            })
+            addView(TextView(context).apply {
+                text = "${item.outputWidth}×${item.outputHeight} · ${item.format} · ${formatKb(item.outputKb)}" +
+                    if (item.sourceKb > 0) "  (gốc ${item.sourceWidth}×${item.sourceHeight} · ${formatKb(item.sourceKb)})" else ""
+                textSize = 12f
+                setTextColor(c("#DDD6FE"))
+            })
+        }
+
+        val btnClose = TextView(this).apply {
+            text = "✕"
+            textSize = 20f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            contentDescription = "Đóng"
+            isClickable = true
+            isFocusable = true
+            background = glassOval()
+            setOnClickListener { dialog.dismiss() }
+        }
+
+        val hint = TextView(this).apply {
+            text = "Chụm 2 ngón để phóng to · kéo để di chuyển · bấm đúp để phóng/thu"
+            textSize = 12f
+            setTextColor(c("#B3FFFFFF"))
+            gravity = Gravity.CENTER
+            setPadding(dp(16), dp(10), dp(16), dp(24))
+        }
+
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            addView(zoomView, FrameLayout.LayoutParams(MATCH, MATCH))
+            addView(
+                caption,
+                FrameLayout.LayoutParams(MATCH, WRAP, Gravity.TOP)
+            )
+            addView(
+                btnClose,
+                FrameLayout.LayoutParams(dp(44), dp(44), Gravity.TOP or Gravity.END).apply {
+                    topMargin = dp(32)
+                    marginEnd = dp(12)
+                }
+            )
+            addView(hint, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
+        }
+
+        dialog.setContentView(root)
+        dialog.show()
+
+        // Giải mã ảnh ở luồng nền (tối đa ~2048px) rồi hiển thị
+        uiScope.launch {
+            val bmp = withContext(Dispatchers.IO) { decodeThumbnail(item.outputPath, 2048) }
+            if (bmp != null) zoomView.setImage(bmp)
         }
     }
 
@@ -1516,5 +1614,136 @@ class MainActivity : AppCompatActivity() {
     private companion object {
         const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
         const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
+    }
+}
+
+/**
+ * ImageView hỗ trợ phóng to: chụm 2 ngón, kéo để di chuyển, bấm đúp để phóng/thu.
+ */
+private class ZoomImageView(context: android.content.Context) : ImageView(context) {
+
+    private val matrixValues = FloatArray(9)
+    private val drawMatrix = Matrix()
+    private var bitmapW = 0
+    private var bitmapH = 0
+    private var baseScale = 1f
+    private var lastX = 0f
+    private var lastY = 0f
+
+    private val scaleDetector = ScaleGestureDetector(
+        context,
+        object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                zoomBy(detector.scaleFactor, detector.focusX, detector.focusY)
+                return true
+            }
+        }
+    )
+
+    private val tapDetector = GestureDetector(
+        context,
+        object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDoubleTap(e: MotionEvent): Boolean {
+                if (currentScale() > baseScale * 1.05f) {
+                    fitToView()
+                } else {
+                    zoomBy(3f, e.x, e.y)
+                }
+                return true
+            }
+        }
+    )
+
+    init {
+        scaleType = ScaleType.MATRIX
+    }
+
+    fun setImage(bitmap: Bitmap) {
+        setImageBitmap(bitmap)
+        bitmapW = bitmap.width
+        bitmapH = bitmap.height
+        fitToView()
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        fitToView()
+    }
+
+    private fun fitToView() {
+        if (bitmapW == 0 || bitmapH == 0 || width == 0 || height == 0) return
+        baseScale = minOf(width.toFloat() / bitmapW, height.toFloat() / bitmapH)
+        drawMatrix.reset()
+        drawMatrix.postScale(baseScale, baseScale)
+        drawMatrix.postTranslate(
+            (width - bitmapW * baseScale) / 2f,
+            (height - bitmapH * baseScale) / 2f
+        )
+        imageMatrix = drawMatrix
+    }
+
+    private fun currentScale(): Float {
+        drawMatrix.getValues(matrixValues)
+        return matrixValues[Matrix.MSCALE_X]
+    }
+
+    private fun zoomBy(factor: Float, px: Float, py: Float) {
+        if (bitmapW == 0) return
+        val current = currentScale()
+        val target = (current * factor).coerceIn(baseScale, baseScale * 8f)
+        val f = target / current
+        drawMatrix.postScale(f, f, px, py)
+        keepInside()
+        imageMatrix = drawMatrix
+    }
+
+    /** Không cho kéo ảnh ra khỏi khung; ảnh nhỏ hơn khung thì căn giữa. */
+    private fun keepInside() {
+        val rect = RectF(0f, 0f, bitmapW.toFloat(), bitmapH.toFloat())
+        drawMatrix.mapRect(rect)
+        val vw = width.toFloat()
+        val vh = height.toFloat()
+
+        val dx = when {
+            rect.width() <= vw -> (vw - rect.width()) / 2f - rect.left
+            rect.left > 0f -> -rect.left
+            rect.right < vw -> vw - rect.right
+            else -> 0f
+        }
+        val dy = when {
+            rect.height() <= vh -> (vh - rect.height()) / 2f - rect.top
+            rect.top > 0f -> -rect.top
+            rect.bottom < vh -> vh - rect.bottom
+            else -> 0f
+        }
+        drawMatrix.postTranslate(dx, dy)
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        scaleDetector.onTouchEvent(event)
+        tapDetector.onTouchEvent(event)
+
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                lastX = event.x
+                lastY = event.y
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (!scaleDetector.isInProgress && event.pointerCount == 1 && bitmapW > 0) {
+                    drawMatrix.postTranslate(event.x - lastX, event.y - lastY)
+                    keepInside()
+                    imageMatrix = drawMatrix
+                    lastX = event.x
+                    lastY = event.y
+                }
+            }
+            MotionEvent.ACTION_POINTER_UP -> {
+                // Còn lại 1 ngón: lấy vị trí ngón đó làm mốc để ảnh không bị giật
+                val remaining = if (event.actionIndex == 0) 1 else 0
+                lastX = event.getX(remaining)
+                lastY = event.getY(remaining)
+            }
+        }
+        return true
     }
 }
